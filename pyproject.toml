@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spomics-voronoi"
+version = "0.1.0"
+description = "Image-free realignment for spatial multiomics via Voronoi seed optimization"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.13",
+    "scikit-learn>=1.4",
+    "matplotlib>=3.8",
+    "seaborn>=0.13",
+    "networkx>=3.2",
+    "anndata>=0.10",
+    "scanpy>=1.10",
+    "shapely>=2.0",
+    "tqdm>=4.66",
+    "pandas>=2.0",
+]
+
+[project.optional-dependencies]
+notebook = ["jupyter>=1.0", "ipykernel"]
+dev = ["pytest>=8.0", "pytest-cov>=5.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

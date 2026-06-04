@@ -1,0 +1,22 @@
+Metadata-Version: 2.4
+Name: spomics-voronoi
+Version: 0.1.0
+Summary: Image-free realignment for spatial multiomics via Voronoi seed optimization
+Requires-Python: >=3.10
+Requires-Dist: numpy>=1.26
+Requires-Dist: scipy>=1.13
+Requires-Dist: scikit-learn>=1.4
+Requires-Dist: matplotlib>=3.8
+Requires-Dist: seaborn>=0.13
+Requires-Dist: networkx>=3.2
+Requires-Dist: anndata>=0.10
+Requires-Dist: scanpy>=1.10
+Requires-Dist: shapely>=2.0
+Requires-Dist: tqdm>=4.66
+Requires-Dist: pandas>=2.0
+Provides-Extra: notebook
+Requires-Dist: jupyter>=1.0; extra == "notebook"
+Requires-Dist: ipykernel; extra == "notebook"
+Provides-Extra: dev
+Requires-Dist: pytest>=8.0; extra == "dev"
+Requires-Dist: pytest-cov>=5.0; extra == "dev"
