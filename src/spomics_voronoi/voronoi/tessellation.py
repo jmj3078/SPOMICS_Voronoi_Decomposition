@@ -42,7 +42,8 @@ class WellVoronoiTessellator:
         Voronoi region clipped to the tissue bounding box).
         """
         tissue_box = self._tissue_box()
-        polys = self._bounded_voronoi(self.positions, tissue_box)
+        seeds = self._deduplicate(self.positions)
+        polys = self._bounded_voronoi(seeds, tissue_box)
         self._territories = {i: polys[i] for i in range(len(self.positions))}
         return self._territories
 
@@ -75,6 +76,32 @@ class WellVoronoiTessellator:
         xmax = self.well_grid.n_cols * w
         ymax = self.well_grid.n_rows * w
         return Polygon([(0, 0), (xmax, 0), (xmax, ymax), (0, ymax)])
+
+    def _deduplicate(self, seeds: np.ndarray, min_dist: float = 2.0) -> np.ndarray:
+        """Perturb near-coincident seeds so Voronoi is non-degenerate.
+
+        Uses random angular displacement for each point that is too close to
+        any earlier point.  Runs until no pair is within min_dist or 50 iters.
+        """
+        seeds = seeds.copy()
+        rng = np.random.default_rng(0)
+        xmax = self.well_grid.n_cols * self.well_grid.well_size_um
+        ymax = self.well_grid.n_rows * self.well_grid.well_size_um
+
+        for _ in range(50):
+            diffs = seeds[:, None, :] - seeds[None, :, :]       # (n,n,2)
+            dists = np.sqrt((diffs ** 2).sum(axis=-1))           # (n,n)
+            np.fill_diagonal(dists, np.inf)
+            close = (dists < min_dist).any(axis=0)               # (n,)
+            if not close.any():
+                break
+            for j in np.where(close)[0]:
+                angle = rng.uniform(0, 2 * np.pi)
+                seeds[j, 0] = np.clip(seeds[j, 0] + np.cos(angle) * min_dist * 1.5,
+                                      0.5, xmax - 0.5)
+                seeds[j, 1] = np.clip(seeds[j, 1] + np.sin(angle) * min_dist * 1.5,
+                                      0.5, ymax - 0.5)
+        return seeds
 
     def _bounded_voronoi(
         self, seeds: np.ndarray, clip_box: Polygon

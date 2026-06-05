@@ -6,7 +6,7 @@ import seaborn as sns
 import anndata
 import networkx as nx
 
-from .spatial_plots import CELL_TYPE_COLORS
+from .spatial_plots import CELL_TYPE_COLORS, FS_TITLE, FS_LABEL, FS_TICK, FS_LEGEND
 
 
 def plot_expression_heatmap(
@@ -21,7 +21,6 @@ def plot_expression_heatmap(
     order = np.argsort(cell_types)
     X_sorted = X[order, :]
 
-    # Show only top variable genes
     gene_var = X.var(axis=0)
     top_idx = np.argsort(gene_var)[-top_genes:][::-1]
     X_plot = X_sorted[:, top_idx]
@@ -39,7 +38,8 @@ def plot_expression_heatmap(
         yticklabels=False,
         cbar_pos=(0.02, 0.8, 0.03, 0.15),
     )
-    g.fig.suptitle(f"Expression heatmap (top {top_genes} variable genes)", y=1.01)
+    g.fig.suptitle(f"Expression heatmap (top {top_genes} variable genes)",
+                   fontsize=FS_TITLE, y=1.01)
     return g.fig
 
 
@@ -76,14 +76,14 @@ def plot_graph_weights(
 
     ax.set_aspect("equal")
     ax.axis("off")
-    ax.set_title("Molecular graph (blue=same-type, red=diff-type)")
+    ax.set_title("Molecular graph (blue=same-type, red=diff-type)", fontsize=FS_TITLE)
     return fig
 
 
 def plot_metrics_bar(
     metrics_dict: dict,
     title: str = "Evaluation metrics",
-    figsize: tuple = (8, 5),
+    figsize: tuple = (9, 5),
 ) -> plt.Figure:
     """Horizontal bar chart of scalar evaluation metrics."""
     fig, ax = plt.subplots(figsize=figsize)
@@ -95,9 +95,10 @@ def plot_metrics_bar(
               "gray" for k in keys]
 
     bars = ax.barh(keys, values, color=colors, alpha=0.8, edgecolor="white")
-    ax.bar_label(bars, fmt="%.3f", padding=3, fontsize=9)
-    ax.set_xlabel("Value")
-    ax.set_title(title)
+    ax.bar_label(bars, fmt="%.3f", padding=3, fontsize=FS_TICK)
+    ax.set_xlabel("Value", fontsize=FS_LABEL)
+    ax.set_title(title, fontsize=FS_TITLE)
+    ax.tick_params(axis="both", labelsize=FS_TICK)
     ax.invert_yaxis()
     fig.tight_layout()
     return fig

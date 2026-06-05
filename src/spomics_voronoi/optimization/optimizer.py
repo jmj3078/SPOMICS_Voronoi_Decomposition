@@ -26,7 +26,7 @@ class VoronoiSeedOptimizer:
         alpha: float = 1.0,
         beta: float = 0.5,
         gamma: float = 0.5,
-        delta: float = 5.0,
+        min_cell_dist_um: float = 10.0,
         sigma_um: float = 25.0,
         method: str = "L-BFGS-B",
         max_iter: int = 500,
@@ -38,7 +38,7 @@ class VoronoiSeedOptimizer:
         self.alpha = alpha
         self.beta = beta
         self.gamma = gamma
-        self.delta = delta
+        self.min_cell_dist_um = min_cell_dist_um
         self.sigma_um = sigma_um
         self.method = method
         self.max_iter = max_iter
@@ -53,6 +53,14 @@ class VoronoiSeedOptimizer:
         self._same_type_edges = graph.get_same_type_edges()
         self._neighboring_well_pairs = self._build_neighboring_well_pairs()
         self._bounds = build_bounds(adata, well_grid)
+
+        # Auto-normalize repulsion coefficient relative to the clustering force.
+        # At d = r_min the clustering gradient is 2·α·w·r_min and the repulsion
+        # gradient is 2·coeff·(r_min - d) = 0, so we scale by the max edge weight
+        # and multiply by a factor k so repulsion clearly dominates when d << r_min.
+        w_max = max((abs(w) for _, _, w in self._same_type_edges), default=1.0)
+        k = 10.0  # repulsion is 10× stronger than clustering at equal distance
+        self._repulsion_coeff = k * self.alpha * w_max
 
     def _build_neighboring_well_pairs(self) -> list[tuple[int, int, float, int]]:
         """Collect (well_u, well_v, edge_coord, axis) for all adjacent well pairs."""
@@ -98,10 +106,22 @@ class VoronoiSeedOptimizer:
         return flat
 
     def run(self, init_strategy: str = "random") -> OptimizeResult:
+        """Two-phase optimization.
+
+        Phase 1 — molecular clustering (α, β, γ): converges the spatial
+        layout driven by expression similarity.  Repulsion is OFF so the
+        clustering term is not drowned out by scale differences.
+
+        Phase 2 — minimum-distance enforcement (r_min): starts from the
+        Phase-1 result and runs a repulsion-only objective at high weight.
+        Because clustering is excluded, the repulsion is the dominant term
+        and L-BFGS-B can cleanly enforce the minimum separation.
+        """
         flat0 = self.initialize_positions(init_strategy)
         self.loss_history = []
 
-        def _obj_with_history(flat):
+        # ---- Phase 1: spatial clustering --------------------------------
+        def _clustering_obj(flat):
             val, grad = total_objective(
                 flat,
                 n_cells=self.adata.n_obs,
@@ -113,19 +133,91 @@ class VoronoiSeedOptimizer:
                 beta=self.beta,
                 gamma=self.gamma,
                 sigma=self.sigma_um,
-                delta=self.delta,
+                r_min=0.0,           # repulsion OFF in phase 1
+                repulsion_coeff=0.0,
             )
             self.loss_history.append(val)
             return val, grad
 
-        self._result = minimize(
-            _obj_with_history,
+        result1 = minimize(
+            _clustering_obj,
             flat0,
             method=self.method,
             jac=True,
             bounds=self._bounds,
             options={"maxiter": self.max_iter, "ftol": 1e-10, "gtol": 1e-6},
         )
+
+        # ---- Phase 2: enforce minimum separation ------------------------
+        if self.min_cell_dist_um > 0.0:
+            # Break symmetry: cells collapsed to the same position have a
+            # zero gradient (diff = 0), so the optimizer cannot push them.
+            # Solution: place every cell in each well on a circle whose radius
+            # is chosen so that the minimum pairwise distance is already >= r_min.
+            #
+            # For n equally-spaced points on a circle of radius R:
+            #   d_min = 2·R·sin(π/n)  =>  R = r_min / (2·sin(π/n))
+            # A random rotation is applied so no two runs produce the same layout.
+            flat2_start = result1.x.copy()
+            pos2 = flat2_start.reshape(-1, 2)
+            well_indices = self.adata.obs["well_idx"].values
+            r_min = self.min_cell_dist_um
+
+            for cells in self._well_to_cells.values():
+                n_w = len(cells)
+                if n_w < 2:
+                    continue
+
+                cell_i0 = cells[0]
+                well_idx = int(well_indices[cell_i0])
+                xmin, ymin, xmax, ymax = self.well_grid.well_bbox(well_idx)
+                cx, cy = (xmin + xmax) / 2.0, (ymin + ymax) / 2.0
+                max_r = min(xmax - xmin, ymax - ymin) / 2.0 - 1.0  # 1 μm margin
+
+                # Radius that guarantees d_min >= r_min for n equally-spaced points
+                required_r = r_min / (2.0 * np.sin(np.pi / n_w))
+                circle_r = min(required_r, max_r)
+
+                start_angle = self.rng.uniform(0, 2 * np.pi)
+                for local_k, cell_i in enumerate(cells):
+                    angle = start_angle + 2 * np.pi * local_k / n_w
+                    px = np.clip(cx + circle_r * np.cos(angle), xmin + 0.5, xmax - 0.5)
+                    py = np.clip(cy + circle_r * np.sin(angle), ymin + 0.5, ymax - 0.5)
+                    pos2[cell_i, 0] = px
+                    pos2[cell_i, 1] = py
+
+            flat2_start = pos2.ravel()
+
+            def _repulsion_obj(flat):
+                val, grad = total_objective(
+                    flat,
+                    n_cells=self.adata.n_obs,
+                    same_type_edges=[],   # clustering OFF so scale is clean
+                    neighboring_well_pairs=[],
+                    well_to_cells=self._well_to_cells,
+                    cell_types=self._cell_types,
+                    alpha=0.0,
+                    beta=0.0,
+                    gamma=0.0,
+                    sigma=self.sigma_um,
+                    r_min=self.min_cell_dist_um,
+                    repulsion_coeff=self._repulsion_coeff,
+                )
+                self.loss_history.append(val)
+                return val, grad
+
+            result2 = minimize(
+                _repulsion_obj,
+                flat2_start,
+                method=self.method,
+                jac=True,
+                bounds=self._bounds,
+                options={"maxiter": self.max_iter, "ftol": 1e-15, "gtol": 1e-8},
+            )
+            self._result = result2
+        else:
+            self._result = result1
+
         return self._result
 
     def get_optimized_positions(self) -> np.ndarray:
@@ -157,7 +249,8 @@ class VoronoiSeedOptimizer:
             beta=self.beta,
             gamma=self.gamma,
             sigma=self.sigma_um,
-            delta=self.delta,
+            r_min=self.min_cell_dist_um,
+            repulsion_coeff=self._repulsion_coeff,
         )
         grad = grad_flat.reshape(target.n_obs, 2)
         target.obs["optimization_uncertainty"] = np.linalg.norm(grad, axis=1)

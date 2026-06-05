@@ -7,12 +7,16 @@ from matplotlib.patches import Polygon as MplPolygon
 from matplotlib.collections import PatchCollection
 import anndata
 
-
+plt.rcParams["font.family"] = "Arial"
 CELL_TYPE_COLORS = plt.cm.tab10.colors
+
+FS_TITLE  = 20
+FS_LABEL  = 18
+FS_TICK   = 15
+FS_LEGEND = 15
 
 
 def _well_extent(adata: anndata.AnnData) -> tuple[float, float, float, float]:
-    """Return (xmin, ymin, xmax, ymax) covering the full tissue."""
     wg = adata.uns.get("well_grid", {})
     well_size = wg.get("well_size_um", 100.0)
     n_rows = wg.get("n_rows", 10)
@@ -37,6 +41,16 @@ def _label_codes(adata: anndata.AnnData, color_by: str) -> tuple[np.ndarray, lis
         return labels.cat.codes.values, list(labels.cat.categories)
     unique = np.unique(labels)
     return np.searchsorted(unique, labels.values), list(unique)
+
+
+def _style_ax(ax: plt.Axes, title: str | None = None,
+              xlabel: str = "x (μm)", ylabel: str = "y (μm)") -> None:
+    """Apply uniform font sizes to an axes."""
+    if title:
+        ax.set_title(title, fontsize=FS_TITLE, pad=8)
+    ax.set_xlabel(xlabel, fontsize=FS_LABEL)
+    ax.set_ylabel(ylabel, fontsize=FS_LABEL)
+    ax.tick_params(axis="both", labelsize=FS_TICK)
 
 
 def plot_well_grid(
@@ -69,11 +83,10 @@ def plot_well_grid(
         mpatches.Patch(color=CELL_TYPE_COLORS[i % len(CELL_TYPE_COLORS)], label=str(lbl))
         for i, lbl in enumerate(unique_labels)
     ]
-    ax.legend(handles=patches, title=color_by, loc="upper right", fontsize=8)
+    ax.legend(handles=patches, title=color_by, loc="upper right",
+              fontsize=FS_LEGEND, title_fontsize=FS_LEGEND)
     ax.set_aspect("equal")
-    ax.set_xlabel("x (μm)")
-    ax.set_ylabel("y (μm)")
-    ax.set_title(title or f"{position_key} ({color_by})")
+    _style_ax(ax, title or f"{position_key} ({color_by})")
     return fig
 
 
@@ -86,12 +99,9 @@ def plot_voronoi_territories(
     title: str | None = None,
     show_seeds: bool = True,
     show_well_grid: bool = True,
+    show_legend: bool = True,
 ) -> plt.Figure:
-    """Draw Voronoi polygons clipped to well boundaries, filled by cell type.
-
-    Territories fill the entire well area — every pixel inside a well belongs
-    to exactly one cell's territory.
-    """
+    """Draw Voronoi polygons clipped to well boundaries, filled by cell type."""
     if ax is None:
         fig, ax = plt.subplots(figsize=(9, 9))
     else:
@@ -110,20 +120,19 @@ def plot_voronoi_territories(
         mpl_patches,
         facecolors=face_colors,
         edgecolors="white",
-        linewidths=0.4,
+        linewidths=1.0,
         alpha=0.75,
     )
     ax.add_collection(coll)
 
     if show_seeds:
-        # Draw seed positions used for this tessellator
         key = position_key if position_key else (
             "X_optimized" if "X_optimized" in adata.obsm else "X_true"
         )
         pos = adata.obsm[key]
         seed_colors = [CELL_TYPE_COLORS[c % len(CELL_TYPE_COLORS)] for c in codes]
-        ax.scatter(pos[:, 0], pos[:, 1], c=seed_colors, s=10, zorder=5,
-                   edgecolors="k", linewidths=0.3)
+        ax.scatter(pos[:, 0], pos[:, 1], c=seed_colors, s=12, zorder=5,
+                   edgecolors="k", linewidths=0.4)
 
     xmin, ymin, xmax, ymax = _well_extent(adata)
     ax.set_xlim(xmin, xmax)
@@ -132,15 +141,16 @@ def plot_voronoi_territories(
     if show_well_grid:
         _draw_well_grid(ax, adata)
 
-    patches_legend = [
-        mpatches.Patch(color=CELL_TYPE_COLORS[i % len(CELL_TYPE_COLORS)], label=str(lbl))
-        for i, lbl in enumerate(unique_labels)
-    ]
-    ax.legend(handles=patches_legend, title=color_by, loc="upper right", fontsize=8)
+    if show_legend:
+        legend_patches = [
+            mpatches.Patch(color=CELL_TYPE_COLORS[i % len(CELL_TYPE_COLORS)], label=str(lbl))
+            for i, lbl in enumerate(unique_labels)
+        ]
+        ax.legend(handles=legend_patches, title=color_by, loc="upper right",
+                  fontsize=FS_LEGEND, title_fontsize=FS_LEGEND)
+
     ax.set_aspect("equal")
-    ax.set_xlabel("x (μm)")
-    ax.set_ylabel("y (μm)")
-    ax.set_title(title or "Voronoi territories")
+    _style_ax(ax, title or "Voronoi territories")
     return fig
 
 
@@ -149,28 +159,54 @@ def plot_voronoi_comparison(
     tessellator_true,
     tessellator_opt,
     color_by: str = "cell_type",
-    figsize: tuple = (16, 7),
+    figsize: tuple = (18, 8),
 ) -> plt.Figure:
-    """Side-by-side Voronoi territories: ground truth seed positions vs optimized.
-
-    Both panels show complete territory fill — no empty space inside wells.
-    """
+    """Side-by-side: ground truth vs optimized Voronoi territories."""
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=figsize)
+    plot_voronoi_territories(adata, tessellator_true, position_key="X_true",
+                             color_by=color_by, ax=ax1,
+                             title="Ground truth — Voronoi territories")
+    plot_voronoi_territories(adata, tessellator_opt, position_key="X_optimized",
+                             color_by=color_by, ax=ax2,
+                             title="Optimized — Voronoi territories",
+                             show_legend=False)
+    fig.tight_layout()
+    return fig
 
+
+def plot_voronoi_triple(
+    adata: anndata.AnnData,
+    tessellator_naive,
+    tessellator_true,
+    tessellator_opt,
+    color_by: str = "cell_type",
+    figsize: tuple = (24, 8),
+) -> plt.Figure:
+    """Three-panel comparison: naive equal-partition | ground truth | optimized."""
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=figsize)
+
+    plot_voronoi_territories(
+        adata, tessellator_naive,
+        position_key=None,
+        color_by=color_by, ax=ax1,
+        title="Naive — equal partition\n(no positional information)",
+        show_seeds=False,
+    )
     plot_voronoi_territories(
         adata, tessellator_true,
         position_key="X_true",
-        color_by=color_by,
-        ax=ax1,
-        title="Ground truth — Voronoi territories",
+        color_by=color_by, ax=ax2,
+        title="Ground truth — Voronoi",
+        show_legend=False,
     )
     plot_voronoi_territories(
         adata, tessellator_opt,
         position_key="X_optimized",
-        color_by=color_by,
-        ax=ax2,
-        title="Optimized — Voronoi territories",
+        color_by=color_by, ax=ax3,
+        title="Optimized — Voronoi",
+        show_legend=False,
     )
+
     fig.tight_layout()
     return fig
 
@@ -186,16 +222,14 @@ def plot_optimization_trajectory(
         fig = ax.get_figure()
 
     ax.plot(loss_history, color="steelblue", lw=1.5)
-    ax.set_xlabel("Iteration")
-    ax.set_ylabel("Objective value")
-    ax.set_title("Optimization trajectory")
     ax.grid(True, alpha=0.3)
+    _style_ax(ax, "Optimization trajectory", xlabel="Iteration", ylabel="Objective value")
     return fig
 
 
 def plot_position_comparison(
     adata: anndata.AnnData,
-    figsize: tuple = (14, 6),
+    figsize: tuple = (16, 6),
 ) -> plt.Figure:
     """Side-by-side scatter plots: ground truth | random init | optimized."""
     keys = ["X_true", "X_initial", "X_optimized"]

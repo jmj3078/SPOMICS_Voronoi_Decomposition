@@ -138,20 +138,24 @@ def separation_loss(
 
 
 # ---------------------------------------------------------------------------
-# Term 4: Within-well log-barrier repulsion (prevents position collapse)
+# Term 4: Within-well hinge repulsion (directly parameterized by r_min)
 # ---------------------------------------------------------------------------
 
 def well_repulsion_loss(
     positions: np.ndarray,
     well_to_cells: dict[int, list[int]],
-    eps: float = 1.0,
+    r_min: float,
+    coeff: float,
 ) -> tuple[float, np.ndarray]:
-    """Log-barrier preventing any two cells in the same well from collapsing.
+    """Hinge-based repulsion enforcing a minimum separation between same-well cells.
 
-    L_repul = -Σ_{well w} Σ_{i<j ∈ w} log(||p_i - p_j||² + eps)
+    L_repul = coeff · Σ_{well w} Σ_{i<j ∈ w} max(0, r_min − d_ij)²
 
-    As d→0 this → +∞, so the optimizer is forced to maintain separation.
-    eps is a soft floor (in μm²) that keeps the gradient finite at d=0.
+    Only pairs closer than r_min incur a penalty.  The gradient is:
+        ∂L/∂p_i = −2·coeff·(r_min − d) · (p_i − p_j) / d   when d < r_min
+
+    coeff should be set relative to the clustering force so that equilibrium
+    sits near r_min (see VoronoiSeedOptimizer._repulsion_coeff).
     """
     grad = np.zeros_like(positions)
     loss = 0.0
@@ -164,9 +168,14 @@ def well_repulsion_loss(
             for b in range(a + 1, n_w):
                 i, j = cells[a], cells[b]
                 diff = positions[i] - positions[j]
-                d2 = float(np.dot(diff, diff)) + eps
-                loss -= np.log(d2)
-                g = -2.0 * diff / d2
+                d = float(np.sqrt(np.dot(diff, diff)))
+                if d >= r_min:
+                    continue
+                violation = r_min - d
+                loss += coeff * violation ** 2
+                # gradient: chain rule through max(0,·)²
+                d_safe = max(d, 1e-8)
+                g = -2.0 * coeff * violation * diff / d_safe
                 grad[i] += g
                 grad[j] -= g
 
@@ -188,15 +197,19 @@ def total_objective(
     beta: float,
     gamma: float,
     sigma: float,
-    delta: float = 0.0,
+    r_min: float = 0.0,
+    repulsion_coeff: float = 0.0,
 ) -> tuple[float, np.ndarray]:
     """Combined loss + gradient, compatible with scipy.optimize.minimize(jac=True).
 
     Args:
-        flat_positions: 1-D array [x0, y0, x1, y1, ...] length 2*n_cells.
+        flat_positions:   1-D array [x0, y0, x1, y1, ...] length 2*n_cells.
+        r_min:            Minimum desired separation between cells in the same
+                          well (μm).  0 disables the repulsion term.
+        repulsion_coeff:  Auto-computed coefficient (see VoronoiSeedOptimizer).
 
     Returns:
-        (scalar_loss, flat_gradient) — both as plain Python float / numpy array.
+        (scalar_loss, flat_gradient)
     """
     positions = flat_positions.reshape(n_cells, 2)
 
@@ -218,9 +231,9 @@ def total_objective(
         total_loss += gamma * l
         total_grad += gamma * g
 
-    if delta != 0.0:
-        l, g = well_repulsion_loss(positions, well_to_cells)
-        total_loss += delta * l
-        total_grad += delta * g
+    if r_min > 0.0 and repulsion_coeff > 0.0:
+        l, g = well_repulsion_loss(positions, well_to_cells, r_min, repulsion_coeff)
+        total_loss += l
+        total_grad += g
 
     return float(total_loss), total_grad.ravel()
