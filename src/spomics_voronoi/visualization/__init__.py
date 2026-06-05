@@ -3,6 +3,8 @@ from .spatial_plots import (
     plot_voronoi_territories,
     plot_voronoi_comparison,
     plot_voronoi_triple,
+    plot_voronoi_triple_zoom,
+    find_mixed_bbox,
     plot_optimization_trajectory,
     plot_position_comparison,
 )

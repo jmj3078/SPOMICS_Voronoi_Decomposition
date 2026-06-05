@@ -5,9 +5,14 @@ import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 from matplotlib.patches import Polygon as MplPolygon
 from matplotlib.collections import PatchCollection
+from scipy.stats import entropy as _shannon_entropy
 import anndata
 
 plt.rcParams["font.family"] = "Arial"
+plt.rcParams["figure.facecolor"] = "none"
+plt.rcParams["axes.facecolor"] = "none"
+plt.rcParams["savefig.transparent"] = True
+
 CELL_TYPE_COLORS = plt.cm.tab10.colors
 
 FS_TITLE  = 20
@@ -189,8 +194,9 @@ def plot_voronoi_triple(
         adata, tessellator_naive,
         position_key=None,
         color_by=color_by, ax=ax1,
-        title="Naive — equal partition\n(no positional information)",
+        title="Naive — equal partition",
         show_seeds=False,
+        show_legend=False,
     )
     plot_voronoi_territories(
         adata, tessellator_true,
@@ -206,6 +212,159 @@ def plot_voronoi_triple(
         title="Optimized — Voronoi",
         show_legend=False,
     )
+
+    fig.tight_layout()
+    return fig
+
+
+def find_mixed_bbox(
+    adata: anndata.AnnData,
+    window_wells: int = 3,
+    color_by: str = "cell_type",
+) -> tuple[float, float, float, float]:
+    """Find the well-block with the most cell-type diversity.
+
+    Slides a window of `window_wells × window_wells` wells across the grid and
+    picks the block whose cell-type distribution has the highest Shannon entropy
+    (most balanced mix).  Returns (xmin, ymin, xmax, ymax) in μm.
+    """
+    wg = adata.uns.get("well_grid", {})
+    well_size = wg.get("well_size_um", 100.0)
+    n_rows = wg.get("n_rows", 10)
+    n_cols = wg.get("n_cols", 10)
+
+    positions = adata.obsm["X_true"]
+    codes, _ = _label_codes(adata, color_by)
+    n_types = len(np.unique(codes))
+
+    best_score = -1.0
+    best_bbox = (0.0, 0.0, window_wells * well_size, window_wells * well_size)
+
+    for r0 in range(n_rows - window_wells + 1):
+        for c0 in range(n_cols - window_wells + 1):
+            xmin = c0 * well_size
+            ymin = r0 * well_size
+            xmax = xmin + window_wells * well_size
+            ymax = ymin + window_wells * well_size
+
+            mask = (
+                (positions[:, 0] >= xmin) & (positions[:, 0] < xmax) &
+                (positions[:, 1] >= ymin) & (positions[:, 1] < ymax)
+            )
+            if mask.sum() < n_types:
+                continue
+
+            counts = np.bincount(codes[mask], minlength=n_types).astype(float)
+            score = float(_shannon_entropy(counts + 1e-9))  # higher = more uniform mix
+            if score > best_score:
+                best_score = score
+                best_bbox = (xmin, ymin, xmax, ymax)
+
+    return best_bbox
+
+
+def _apply_zoom(ax: plt.Axes, bbox: tuple[float, float, float, float],
+                adata: anndata.AnnData) -> None:
+    """Set axis limits to bbox and redraw well-grid lines clipped to bbox."""
+    xmin, ymin, xmax, ymax = bbox
+    ax.set_xlim(xmin, xmax)
+    ax.set_ylim(ymin, ymax)
+
+    # Redraw well grid clipped to zoom region
+    wg = adata.uns.get("well_grid", {})
+    well_size = wg.get("well_size_um", 100.0)
+    n_rows = wg.get("n_rows", 10)
+    n_cols = wg.get("n_cols", 10)
+    for r in range(n_rows + 1):
+        y = r * well_size
+        if ymin <= y <= ymax:
+            ax.axhline(y, color="gray", lw=0.8, alpha=0.7)
+    for c in range(n_cols + 1):
+        x = c * well_size
+        if xmin <= x <= xmax:
+            ax.axvline(x, color="gray", lw=0.8, alpha=0.7)
+
+
+def plot_voronoi_triple_zoom(
+    adata: anndata.AnnData,
+    tessellator_naive,
+    tessellator_true,
+    tessellator_opt,
+    xmin: float,
+    ymin: float,
+    xmax: float,
+    ymax: float,
+    color_by: str = "cell_type",
+    figsize: tuple = (8,16),
+) -> plt.Figure:
+    """Zoomed triple comparison over a user-specified region.
+
+    Reuses precomputed tessellators — only the axis limits change.
+
+    Args:
+        xmin, ymin, xmax, ymax: zoom region in μm (tissue coordinates).
+
+    Example::
+
+        # First call find_mixed_bbox to discover a good region, then pass it:
+        bbox = find_mixed_bbox(adata, window_wells=3)
+        fig = plot_voronoi_triple_zoom(adata, naive, true, opt, *bbox)
+
+        # Or specify manually:
+        fig = plot_voronoi_triple_zoom(adata, naive, true, opt,
+                                       xmin=300, ymin=200, xmax=600, ymax=500)
+    """
+    zoom_label = f"x [{xmin:.0f}, {xmax:.0f}]  y [{ymin:.0f}, {ymax:.0f}] μm"
+
+    fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=figsize)
+
+    for ax, tessellator, pos_key, show_s, ttl in [
+        (ax1, tessellator_naive, None,          True, None),
+        (ax2, tessellator_true,  "X_true",      True, None),
+        (ax3, tessellator_opt,   "X_optimized", True, None),
+    ]:
+        codes, unique_labels = _label_codes(adata, color_by)
+
+        mpl_patches, face_colors = [], []
+        for cell_i, poly in tessellator.territories.items():
+            coords = np.array(poly.exterior.coords)
+            mpl_patches.append(MplPolygon(coords, closed=True))
+            c = codes[cell_i] % len(CELL_TYPE_COLORS)
+            face_colors.append(CELL_TYPE_COLORS[c])
+
+        coll = PatchCollection(
+            mpl_patches,
+            facecolors=face_colors,
+            edgecolors="white",
+            linewidths=1.2,
+            alpha=0.80,
+        )
+        ax.add_collection(coll)
+
+        if show_s and pos_key:
+            pos = adata.obsm[pos_key]
+            seed_colors = [CELL_TYPE_COLORS[c % len(CELL_TYPE_COLORS)] for c in codes]
+            # show only seeds inside the zoom box
+            mask = (
+                (pos[:, 0] >= xmin) & (pos[:, 0] <= xmax) &
+                (pos[:, 1] >= ymin) & (pos[:, 1] <= ymax)
+            )
+            ax.scatter(pos[mask, 0], pos[mask, 1],
+                       c=[seed_colors[i] for i in np.where(mask)[0]],
+                       s=40, zorder=5, edgecolors="k", linewidths=0.6)
+
+        _apply_zoom(ax, (xmin, ymin, xmax, ymax), adata)
+        ax.set_aspect("equal")
+        _style_ax(ax, ttl)
+
+    # # Shared legend on first panel
+    # codes, unique_labels = _label_codes(adata, color_by)
+    # legend_patches = [
+    #     mpatches.Patch(color=CELL_TYPE_COLORS[i % len(CELL_TYPE_COLORS)], label=str(lbl))
+    #     for i, lbl in enumerate(unique_labels)
+    # ]
+    # ax1.legend(handles=legend_patches, title=color_by, loc="upper right",
+    #            fontsize=FS_LEGEND, title_fontsize=FS_LEGEND)
 
     fig.tight_layout()
     return fig
