@@ -125,8 +125,8 @@ def plot_voronoi_territories(
         mpl_patches,
         facecolors=face_colors,
         edgecolors="white",
-        linewidths=1.0,
-        alpha=0.75,
+        linewidths=2.0,
+        alpha=0.6,
     )
     ax.add_collection(coll)
 
@@ -197,6 +197,7 @@ def plot_voronoi_triple(
         title="Naive — equal partition",
         show_seeds=False,
         show_legend=False,
+        show_well_grid=False,
     )
     plot_voronoi_territories(
         adata, tessellator_true,
@@ -264,11 +265,20 @@ def find_mixed_bbox(
 
 
 def _apply_zoom(ax: plt.Axes, bbox: tuple[float, float, float, float],
-                adata: anndata.AnnData) -> None:
-    """Set axis limits to bbox and redraw well-grid lines clipped to bbox."""
+                adata: anndata.AnnData, grid_emphasis: bool = False) -> None:
+    """Set axis limits to bbox and redraw well-grid lines clipped to bbox.
+
+    grid_emphasis=True draws the grid as bold solid black lines (for the
+    naive panel, where there is no Voronoi structure to anchor the eye).
+    """
     xmin, ymin, xmax, ymax = bbox
     ax.set_xlim(xmin, xmax)
     ax.set_ylim(ymin, ymax)
+
+    if grid_emphasis:
+        grid_kwargs = dict(color="black", lw=2.5, alpha=1.0, linestyle="-")
+    else:
+        grid_kwargs = dict(color="gray", lw=0.8, alpha=0.7)
 
     # Redraw well grid clipped to zoom region
     wg = adata.uns.get("well_grid", {})
@@ -278,11 +288,11 @@ def _apply_zoom(ax: plt.Axes, bbox: tuple[float, float, float, float],
     for r in range(n_rows + 1):
         y = r * well_size
         if ymin <= y <= ymax:
-            ax.axhline(y, color="gray", lw=0.8, alpha=0.7)
+            ax.axhline(y, **grid_kwargs)
     for c in range(n_cols + 1):
         x = c * well_size
         if xmin <= x <= xmax:
-            ax.axvline(x, color="gray", lw=0.8, alpha=0.7)
+            ax.axvline(x, **grid_kwargs)
 
 
 def plot_voronoi_triple_zoom(
@@ -295,7 +305,7 @@ def plot_voronoi_triple_zoom(
     xmax: float,
     ymax: float,
     color_by: str = "cell_type",
-    figsize: tuple = (8,16),
+    figsize: tuple = (7,16),
 ) -> plt.Figure:
     """Zoomed triple comparison over a user-specified region.
 
@@ -318,10 +328,10 @@ def plot_voronoi_triple_zoom(
 
     fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=figsize)
 
-    for ax, tessellator, pos_key, show_s, ttl in [
-        (ax1, tessellator_naive, None,          True, None),
-        (ax2, tessellator_true,  "X_true",      True, None),
-        (ax3, tessellator_opt,   "X_optimized", True, None),
+    for ax, tessellator, pos_key, show_s, ttl, grid_emphasis in [
+        (ax1, tessellator_naive, None,          True, None, True),
+        (ax2, tessellator_true,  "X_true",      True, None, False),
+        (ax3, tessellator_opt,   "X_optimized", True, None, False),
     ]:
         codes, unique_labels = _label_codes(adata, color_by)
 
@@ -336,8 +346,8 @@ def plot_voronoi_triple_zoom(
             mpl_patches,
             facecolors=face_colors,
             edgecolors="white",
-            linewidths=1.2,
-            alpha=0.80,
+            linewidths=2.,
+            alpha=0.7,
         )
         ax.add_collection(coll)
 
@@ -353,7 +363,7 @@ def plot_voronoi_triple_zoom(
                        c=[seed_colors[i] for i in np.where(mask)[0]],
                        s=40, zorder=5, edgecolors="k", linewidths=0.6)
 
-        _apply_zoom(ax, (xmin, ymin, xmax, ymax), adata)
+        _apply_zoom(ax, (xmin, ymin, xmax, ymax), adata, grid_emphasis=grid_emphasis)
         ax.set_aspect("equal")
         _style_ax(ax, ttl)
 
